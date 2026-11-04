@@ -1,0 +1,6 @@
+# functions regs_local.py leaves alone: the VS2010 Xbox 360 optimizer fails (C1001) on them once rewritten
+__imp__sub_000BA2B0
+__imp__sub_00084E40
+__imp__sub_0007B980
+__imp__sub_000274B0
+__imp__sub_0008B6C0

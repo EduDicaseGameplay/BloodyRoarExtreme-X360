@@ -1,0 +1,35 @@
+# Anything that comes from the game: never commit or share
+pc-recomp/assets/
+pc-recomp/generated/
+movie360/
+*.xbe
+*.xex
+*.iso
+*.brm
+*.wmv
+*.xwb
+*.fpk
+*.txg
+
+# Build output
+x360/build/
+x360/tools/build/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.xdb
+*.map
+
+# Console test files
+*.log
+dump/
+shadercache/
+hdd/
+
+# System and editors
+Thumbs.db
+Desktop.ini
+.vs/
+.vscode/
+__pycache__/
