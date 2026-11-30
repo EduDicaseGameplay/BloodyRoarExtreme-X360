@@ -26,6 +26,10 @@ struct __declspec(align(64)) X86Context {
     uint32_t thread_handle;
     uint32_t last_icall;
     void* host;
+    // v43 profile builds (x360/tools/prof_mark.py, regs_build.py --prof): the recompiled function running on this
+    // thread, set at its entry and again after each call it makes; bit 31 set while an HLE function it called runs,
+    // bit 30 while a kernel export runs. Read by the sampler in app/main360.cpp. Unused (0) in other builds.
+    uint32_t prof_fn;
 };
 
 typedef void X86Func(X86Context& ctx, uint8_t* base);

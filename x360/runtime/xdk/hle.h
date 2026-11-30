@@ -25,10 +25,19 @@ private:
 };
 }  // namespace hle
 
+// v43 profile builds (regs_build.py --prof): bit 31 of ctx.prof_fn while an HLE function runs (x360/tools/prof_mark.py)
+#include "x86_build_info.h"
+#if X86_PROFILE
+#define X86_PROF_HLE() (ctx.prof_fn |= 0x80000000u)
+#else
+#define X86_PROF_HLE() ((void)0)
+#endif
+
 #define HLE_BODY_(fn, guest, A, pops)                \
     static uint32_t fn(X86Context& ctx, const A& a); \
     X86_FUNC(guest) {                                \
         (void)base;                                  \
+        X86_PROF_HLE();                              \
         A args(ctx);                                 \
         uint32_t r = fn(ctx, args);                  \
         ::kernel::Return(ctx, r, pops);              \

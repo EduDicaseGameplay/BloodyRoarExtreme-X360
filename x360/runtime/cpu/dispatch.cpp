@@ -9,6 +9,7 @@
 #include "cpu/x86_ops.h"
 #include "kernel/kernel.h"
 #include "host.h"
+#include "x86_build_info.h"  // X86_PROFILE (regs_build.py --prof)
 
 
 namespace {
@@ -66,10 +67,24 @@ uint32_t KernelThunkAddress(uint32_t ordinal) { return kKernelThunkBase + ordina
 
 }  // namespace dispatch
 
+// v42 (from the JSRF/MC3 ports of this runtime): a call through a pointer looked at two tables with one entry per code
+// byte (g_continuation and g_table, 4.9 MB of pointers): a cache miss nearly every time. 4096 pairs target/function now
+// come first, 64 bits each so a thread never reads half a pair another one wrote. Only functions found by Find go in,
+// never a continuation, so the order of the checks below is kept for every target the cache does not hold. An empty
+// slot (0) never matches (MC3: target 0 matched an empty slot and called a null pointer).
+__declspec(align(128)) static volatile uint64_t g_icall_cache[4096];
+
 void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     ctx.last_icall = target;
+    volatile uint64_t& slot = g_icall_cache[(target ^ (target >> 12)) & 4095];
+    const uint64_t e = slot;
+    if (uint32_t(e >> 32) == target && uint32_t(e)) {
+        reinterpret_cast<X86Func*>(uintptr_t(uint32_t(e)))(ctx, base);
+        return;
+    }
     if (target >= g_lo && target < g_hi && g_continuation[target - g_lo]) { X86Resume r = {target, ctx.esp}; throw r; }
     if (X86Func* f = dispatch::Find(target)) {
+        slot = uint64_t(target) << 32 | uint32_t(uintptr_t(f));
         f(ctx, base);
         return;
     }
@@ -101,6 +116,9 @@ void x86_resume(X86Context& ctx, uint8_t* base, const X86Resume& r) {
 }
 
 void x86_kernel(X86Context& ctx, uint8_t* base, uint32_t ordinal) {
+#if X86_PROFILE
+    ctx.prof_fn |= 0x40000000u;  // v43 profile builds: inside a kernel export (x360/tools/prof_mark.py)
+#endif
     if (ordinal < 400 && g_exports[ordinal].fn) {
         g_exports[ordinal].fn(ctx, base);
         return;

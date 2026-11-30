@@ -30,67 +30,83 @@ inline uint16_t X86_LOAD16(const uint8_t* p) { return _byteswap_ushort(*(const v
 inline uint32_t X86_LOAD32(const uint8_t* p) { return _byteswap_ulong(*(const volatile uint32_t*)p); }
 inline uint64_t X86_LOAD64(const uint8_t* p) { return _byteswap_uint64(*(const volatile uint64_t*)p); }
 
+// v42 (from the JSRF/MC3 ports of this runtime, JSRF-13): the guest window base and the folded address are kept apart
+// down to the access, so the compiler emits the indexed forms lwbrx/stwbrx rD,rIdx,rBase. With the pointer added first
+// (v41) every access paid one more add (the v41 .cod of sub_0001CEF0 shows clrlwi + add + lwbrx r0); JSRF counted 11%
+// of the generated code's instructions. Loads stay volatile, for the reason above; stores are the same intrinsics.
+inline uint16_t X86_LD16(const uint8_t* b, uint32_t o) { return _byteswap_ushort(*(const volatile uint16_t*)(b + o)); }
+inline uint32_t X86_LD32(const uint8_t* b, uint32_t o) { return _byteswap_ulong(*(const volatile uint32_t*)(b + o)); }
+inline uint64_t X86_LD64(const uint8_t* b, uint32_t o) { return _byteswap_uint64(*(const volatile uint64_t*)(b + o)); }
+inline void X86_ST16(uint8_t* b, uint32_t o, uint16_t v) { __storeshortbytereverse(v, o, b); }
+inline void X86_ST32(uint8_t* b, uint32_t o, uint32_t v) { __storewordbytereverse(v, o, b); }
+inline void X86_ST64(uint8_t* b, uint32_t o, uint64_t v) { __storedoublewordbytereverse(v, o, b); }
+
 // little endian guest values as lvalues
 struct X86Le16 {
     uint8_t* p;
-    operator uint16_t() const { return X86_LOAD16(p); }
-    X86Le16& operator=(uint16_t v) { __storeshortbytereverse(v, 0, p); return *this; }
-    X86Le16& operator=(const X86Le16& o) { return *this = (uint16_t)o; }
+    uint32_t o;
+    operator uint16_t() const { return X86_LD16(p, o); }
+    X86Le16& operator=(uint16_t v) { X86_ST16(p, o, v); return *this; }
+    X86Le16& operator=(const X86Le16& x) { return *this = (uint16_t)x; }
 };
 struct X86Le32 {
     uint8_t* p;
-    operator uint32_t() const { return X86_LOAD32(p); }
-    X86Le32& operator=(uint32_t v) { __storewordbytereverse(v, 0, p); return *this; }
-    X86Le32& operator=(const X86Le32& o) { return *this = (uint32_t)o; }
+    uint32_t o;
+    operator uint32_t() const { return X86_LD32(p, o); }
+    X86Le32& operator=(uint32_t v) { X86_ST32(p, o, v); return *this; }
+    X86Le32& operator=(const X86Le32& x) { return *this = (uint32_t)x; }
 };
 struct X86Le64 {
     uint8_t* p;
-    operator uint64_t() const { return X86_LOAD64(p); }
-    X86Le64& operator=(uint64_t v) { __storedoublewordbytereverse(v, 0, p); return *this; }
-    X86Le64& operator=(const X86Le64& o) { return *this = (uint64_t)o; }
+    uint32_t o;
+    operator uint64_t() const { return X86_LD64(p, o); }
+    X86Le64& operator=(uint64_t v) { X86_ST64(p, o, v); return *this; }
+    X86Le64& operator=(const X86Le64& x) { return *this = (uint64_t)x; }
 };
 struct X86LeF32 {
     uint8_t* p;
+    uint32_t o;
     operator float() const {
         union { uint32_t u; float f; } c;
-        c.u = X86_LOAD32(p);
+        c.u = X86_LD32(p, o);
         return c.f;
     }
     X86LeF32& operator=(float v) {
         union { uint32_t u; float f; } c;
         c.f = v;
-        __storewordbytereverse(c.u, 0, p);
+        X86_ST32(p, o, c.u);
         return *this;
     }
-    X86LeF32& operator=(const X86LeF32& o) { return *this = (float)o; }
+    X86LeF32& operator=(const X86LeF32& x) { return *this = (float)x; }
 };
 struct X86LeF64 {
     uint8_t* p;
+    uint32_t o;
     operator double() const {
         union { uint64_t u; double f; } c;
-        c.u = X86_LOAD64(p);
+        c.u = X86_LD64(p, o);
         return c.f;
     }
     X86LeF64& operator=(double v) {
         union { uint64_t u; double f; } c;
         c.f = v;
-        __storedoublewordbytereverse(c.u, 0, p);
+        X86_ST64(p, o, c.u);
         return *this;
     }
-    X86LeF64& operator=(const X86LeF64& o) { return *this = (double)o; }
+    X86LeF64& operator=(const X86LeF64& x) { return *this = (double)x; }
 };
-inline X86Le16 x86_le16(uint8_t* p) { X86Le16 r = {p}; return r; }
-inline X86Le32 x86_le32(uint8_t* p) { X86Le32 r = {p}; return r; }
-inline X86Le64 x86_le64(uint8_t* p) { X86Le64 r = {p}; return r; }
-inline X86LeF32 x86_lef32(uint8_t* p) { X86LeF32 r = {p}; return r; }
-inline X86LeF64 x86_lef64(uint8_t* p) { X86LeF64 r = {p}; return r; }
+inline X86Le16 x86_le16(uint8_t* p, uint32_t o = 0) { X86Le16 r = {p, o}; return r; }
+inline X86Le32 x86_le32(uint8_t* p, uint32_t o = 0) { X86Le32 r = {p, o}; return r; }
+inline X86Le64 x86_le64(uint8_t* p, uint32_t o = 0) { X86Le64 r = {p, o}; return r; }
+inline X86LeF32 x86_lef32(uint8_t* p, uint32_t o = 0) { X86LeF32 r = {p, o}; return r; }
+inline X86LeF64 x86_lef64(uint8_t* p, uint32_t o = 0) { X86LeF64 r = {p, o}; return r; }
 
 #define X86_MEM8(a) (*(uint8_t*)X86_ADDR(a))
-#define X86_MEM16(a) x86_le16(X86_ADDR(a))
-#define X86_MEM32(a) x86_le32(X86_ADDR(a))
-#define X86_MEM64(a) x86_le64(X86_ADDR(a))
-#define X86_MEMF32(a) x86_lef32(X86_ADDR(a))
-#define X86_MEMF64(a) x86_lef64(X86_ADDR(a))
+#define X86_MEM16(a) x86_le16(base, (uint32_t)(a) & X86_GUEST_MASK)
+#define X86_MEM32(a) x86_le32(base, (uint32_t)(a) & X86_GUEST_MASK)
+#define X86_MEM64(a) x86_le64(base, (uint32_t)(a) & X86_GUEST_MASK)
+#define X86_MEMF32(a) x86_lef32(base, (uint32_t)(a) & X86_GUEST_MASK)
+#define X86_MEMF64(a) x86_lef64(base, (uint32_t)(a) & X86_GUEST_MASK)
 // raw host pointer: byte data only
 #define X86_PTR(T, a) ((T*)X86_ADDR(a))
 
@@ -173,12 +189,14 @@ inline void x87_pop(X86Context& ctx) { ctx.top = (ctx.top + 1) & 7; }
 
 inline double x87_prec(X86Context& ctx, double v) { return (ctx.fcw & 0x300) ? v : double(float(v)); }
 
-inline void x87_compare(X86Context& ctx, double a, double b) {
+// v42: the same result without _isnan (MC3's order): any comparison with a NaN is false, so it falls to the unordered
+// case. The v41 form was never inlined: in the v41 .cod every fcom was a bl to x87_compare, which called _isnan twice.
+__forceinline void x87_compare(X86Context& ctx, double a, double b) {
     uint16_t c;
-    if (x86_isnan(a) || x86_isnan(b)) c = 0x4500;
-    else if (a > b) c = 0;
+    if (a > b) c = 0;
     else if (a < b) c = 0x0100;
-    else c = 0x4000;
+    else if (a == b) c = 0x4000;
+    else c = 0x4500;
     ctx.fsw = uint16_t((ctx.fsw & ~0x4500) | c);
 }
 

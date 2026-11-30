@@ -28,7 +28,9 @@ import sys
 REGS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi']
 REG_RE = re.compile(r'\bctx\.(eax|ecx|edx|ebx|esp|ebp|esi|edi)\b')
 CALL_RE = re.compile(r'\b(sub_[0-9A-Fa-f]{8}|__imp__sub_[0-9A-Fa-f]{8}|x86_icall|x86_kernel|x86_rep_movs|x86_rep_stos|'
-                     r'x86_trap|x86_priv|x86_resume|x86_trace)\(ctx\b')
+                     r'x86_trap|x86_priv|x86_resume|x86_trace|x86_cpuid)\(ctx\b')
+# v42, from MC3 (KNOWN_ISSUES MC3-01): x86_cpuid reads eax and writes eax..edx through ctx. Bloody Roar Extreme's code
+# has no cpuid (0 in the v41 generated code), so this changes nothing today; it keeps a regenerated build correct.
 RETURN_RE = re.compile(r'\breturn;')
 
 HEADER = '''

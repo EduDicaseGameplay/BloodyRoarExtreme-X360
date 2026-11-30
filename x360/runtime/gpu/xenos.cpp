@@ -606,7 +606,7 @@ bool XenosBackend::Init(uint32_t width, uint32_t height) {
     dev_->CreateVertexDeclaration(el, &blit_decl_);
     if (kVertexCache && FAILED(dev_->CreateIndexBuffer(kIndexRing, 0, D3DFMT_INDEX32, D3DPOOL_DEFAULT, &iring_, NULL))) iring_ = NULL;
     LOGI("gpu: vertex cache %s", kVertexCache && iring_ ? "on" : "off");
-    LOGI("gpu: Xenos renderer (v41, built " __DATE__ " " __TIME__ "), guest %ux%u shown at %ux%u", width, height, out_w_, out_h_);
+    LOGI("gpu: Xenos renderer (v44, built " __DATE__ " " __TIME__ "), guest %ux%u shown at %ux%u", width, height, out_w_, out_h_);
     // bring-up: does a resolve reach a linear texture, and a tiled one? EDRAM cleared to red, both read back
     {
         D3DSurface* rt = NULL;

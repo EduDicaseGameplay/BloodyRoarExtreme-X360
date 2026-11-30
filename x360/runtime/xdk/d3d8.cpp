@@ -96,21 +96,28 @@ void SetDev(uint32_t off, uint32_t v) { W32(kDevice + off, v); }
 
 // The device's own references: a count in bits 19 to 22 of the resource's first dword. A surface's first one
 // also holds its parent. The library's functions do it when the image has them, inlined ones are done here.
+// v44 (as the MC3 port did, KNOWN_ISSUES MC3-45): SetStreamSource and SetTexture ran D3D_InternalAddRef and
+// D3D_InternalRelease through CallGuest on almost every draw (the v43p profile: InternalRelease alone 0.7% of the
+// title's thread, plus the calls). The same arithmetic here, word by word as the library's code at 0x0ECFC0 does
+// (CallGuest put the registers back, so nothing else of it was seen); only the release of a resource's last internal
+// reference, which may free it (0x0ECEE0), still runs the library's function.
 void AddRef(X86Context& ctx, uint32_t res) {
     if (!res) return;
-#if HAS_D3D_InternalAddRef
-    GUEST_CALL(D3D_InternalAddRef, ctx, res);
-#else
     (void)ctx;
     uint32_t common = R32(res);
     if (!(common & 0x780000) && (common & 0x70000) == 0x50000)
         if (uint32_t parent = R32(res + 0x14)) W32(parent, R32(parent) + 0x80000);
     W32(res, R32(res) + 0x80000);
-#endif
 }
 void Release(X86Context& ctx, uint32_t res) {
     if (!res) return;
 #if HAS_D3D_InternalRelease
+    // 0x0ED0C0: unless this is the last internal reference ((common & 0x780000) == 0x80000), one less, nothing more
+    const uint32_t common = R32(res);
+    if ((common & 0x780000) != 0x80000) {
+        W32(res, common - 0x80000);
+        return;
+    }
     GUEST_CALL(D3D_InternalRelease, ctx, res);
 #else
     (void)ctx;
@@ -285,20 +292,43 @@ void DirtyToBackend(uint32_t data) {
     else gpu::MarkDirtyData(data);
 }
 
+// v44: the guest bytes of the deferred states as SyncDeferred last read them. A draw whose bytes are all the same skips
+// the word by word compare of 132 states (about 2100 draws a frame in a heavy fight). Same result: every other writer
+// of these states writes the title's table and g_state together (SetComplex, SetTextureStageStateNotInline) or
+// states outside the range compared here (the TexCoordIndex, BumpEnv, BorderColor and ColorKeyColor setters).
+uint8_t g_rs_raw[(gpu::kRsComplexFirst - gpu::kRsDeferredFirst) * 4];
+uint8_t g_tss_raw[4][gpu::kTssBumpEnvMat00 * 4];
+bool g_raw_valid = false;
+
+// the same bytes as before, compared as 4 byte words (no swap needed for equal or not)
+inline bool SameWords(const uint8_t* a, const uint8_t* b, size_t n) {
+    const uint32_t* x = reinterpret_cast<const uint32_t*>(a);
+    const uint32_t* y = reinterpret_cast<const uint32_t*>(b);
+    uint32_t d = 0;
+    for (size_t i = 0; i < n / 4; i++) d |= x[i] ^ y[i];
+    return d == 0;
+}
+
 void SyncDeferred() {
     // deferred states live in the title's memory, the inline SetRenderState and SetTextureStageState write them
     // on every draw: compared as they are read, and marked for the render thread only when one changed
-    uint32_t diff = 0;
-    for (uint32_t i = gpu::kRsDeferredFirst; i < gpu::kRsComplexFirst; i++) {
-        const uint32_t v = R32(kRenderState + i * 4);
-        if (g_state.rs[i] != v) {
-            diff = 1;
-            g_state.rs[i] = v;
+    const uint8_t* rs_now = static_cast<const uint8_t*>(HostPtr(kRenderState + gpu::kRsDeferredFirst * 4));
+    if (!g_raw_valid || !SameWords(rs_now, g_rs_raw, sizeof(g_rs_raw))) {
+        uint32_t diff = 0;
+        for (uint32_t i = gpu::kRsDeferredFirst; i < gpu::kRsComplexFirst; i++) {
+            const uint32_t v = R32(kRenderState + i * 4);
+            if (g_state.rs[i] != v) {
+                diff = 1;
+                g_state.rs[i] = v;
+            }
         }
+        if (diff) g_state.Mark(&g_state.rs[gpu::kRsDeferredFirst], (gpu::kRsComplexFirst - gpu::kRsDeferredFirst) * 4);
+        memcpy(g_rs_raw, rs_now, sizeof(g_rs_raw));
     }
-    if (diff) g_state.Mark(&g_state.rs[gpu::kRsDeferredFirst], (gpu::kRsComplexFirst - gpu::kRsDeferredFirst) * 4);
     for (int s = 0; s < 4; s++) {
-        diff = 0;
+        const uint8_t* tss_now = static_cast<const uint8_t*>(HostPtr(kTextureState + s * kStageStates * 4));
+        if (g_raw_valid && SameWords(tss_now, g_tss_raw[s], sizeof(g_tss_raw[s]))) continue;
+        uint32_t diff = 0;
         for (uint32_t i = 0; i < gpu::kTssBumpEnvMat00; i++) {
             const uint32_t v = R32(kTextureState + (s * kStageStates + i) * 4);
             if (g_state.tss[s][i] != v) {
@@ -307,7 +337,9 @@ void SyncDeferred() {
             }
         }
         if (diff) g_state.Mark(&g_state.tss[s][0], gpu::kTssBumpEnvMat00 * 4);
+        memcpy(g_tss_raw[s], tss_now, sizeof(g_tss_raw[s]));
     }
+    g_raw_valid = true;
 }
 
 // guest floats into the state as words: a word loaded into a float register goes through memory on the Xbox 360, a stall

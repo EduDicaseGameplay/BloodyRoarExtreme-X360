@@ -22,7 +22,7 @@ import re
 import sys
 
 CALL_RE = re.compile(r'\b(sub_[0-9A-Fa-f]{8}|__imp__sub_[0-9A-Fa-f]{8}|x86_icall|x86_kernel|x86_rep_movs|x86_rep_stos|'
-                     r'x86_trap|x86_priv|x86_resume|x86_trace)\(ctx\b')
+                     r'x86_trap|x86_priv|x86_resume|x86_trace|x86_cpuid)\(ctx\b')
 TOKEN_RE = re.compile(r'X87_ST\((\d+)\)|x87_push\(ctx, |x87_pop\(ctx\)|x87_status\(ctx\)|\breturn;|' + CALL_RE.pattern)
 WHOLE_RE = re.compile(r'x87_examine\(ctx\)|ctx\.top\b|ctx\.st\b')
 GOTO_RE = re.compile(r'\bgoto (loc_[0-9A-F]+);')
@@ -145,6 +145,7 @@ def walk(items, label_d):
     changed = False
     out = []
     cur = 0  # depth on the fallthrough path; None: not reached by falling through
+    ucur = 0  # MC3: depth along a run of code not reached yet, carried from one instruction to the next
     for kind, name, payload in items:
         if kind == 'label':
             known = label_d.get(name)
@@ -154,15 +155,32 @@ def walk(items, label_d):
                 label_d[name] = cur
                 changed = True
             cur = label_d.get(name)
+            ucur = 0
             out.append(payload)
             continue
         if kind == 'line':
+            # v42, from MC3 (2026-11-11, KNOWN_ISSUES MC3-08): a function whose entry is not at the top of its body
+            # opens with "goto loc_<entry>;" outside any instruction. Not following it left the whole function "not
+            # reached", where the depth went back to 0 at every instruction: a value pushed before a return stayed in a
+            # local and was never stored to ctx (MC3 sub_002CA890: fild; ret 4 returned garbage). 37 such functions
+            # with x87 code in Bloody Roar Extreme.
+            g = GOTO_RE.search(payload)
+            if g and cur is not None:
+                known = label_d.get(g.group(1))
+                if known is None:
+                    label_d[g.group(1)] = cur
+                    changed = True
+                elif known != cur:
+                    raise Conflict(g.group(1))
+                if payload.strip().startswith('goto '):
+                    cur = None
+                    ucur = 0
             out.append(payload)
             continue
-        # not reached yet (a label only a later branch reaches): depth zero is correct code, and its branches are
-        # not taken as facts until a pass reaches it
+        # not reached yet (a label only a later branch reaches): its branches are not taken as facts until a pass
+        # reaches it, but the depth still follows the instructions in order
         reach = cur is not None
-        d = cur if reach else 0
+        d = cur if reach else ucur
         switch_d = None
         lines = []
         for line in payload:
@@ -183,6 +201,7 @@ def walk(items, label_d):
                     raise Conflict(target)
         out.extend(lines)
         cur = None if name in NO_FALL or not reach else d
+        ucur = 0 if name in NO_FALL else d
     if cur:
         out.append('\t' + spill(cur))
     return changed, '\n'.join(out)

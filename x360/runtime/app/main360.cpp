@@ -3,6 +3,9 @@
 // Back + Start held for two seconds returns to the dashboard.
 #include "app/app.h"
 
+#include <stdio.h>
+#include <string.h>
+
 #include <algorithm>
 #include <map>
 #include <vector>
@@ -12,9 +15,15 @@
 #include "gpu/backend.h"
 #include "host.h"
 #include "kernel/kernel.h"
+#include "x86_build_info.h"   // written by x360/tools/regs_build.py: the passes that made the generated code
+#include "x86_rdata_fold.h"  // written by x360/tools/rdata_const.py beside the generated code
+#include "xbe/xbe.h"
 
 namespace game {
 void CycleFrameSkip();
+}
+namespace kernel {
+extern const xbe::Image* g_image;
 }
 
 namespace app {
@@ -69,6 +78,10 @@ struct Sampler {
             }
             hits[uint64_t(threads[i]->id) << 32 | ra]++;
             totals[threads[i]->id]++;
+#if X86_PROFILE
+            // v43 profile builds: the function the thread is in, from its own mark (x360/tools/prof_mark.py)
+            fns[uint64_t(threads[i]->id) << 32 | c->prof_fn]++;
+#endif
         }
         if (now < next_log) return;
         if (next_log) {
@@ -84,11 +97,78 @@ struct Sampler {
                     line += b;
                 }
                 LOGI("prof: thread %X, %u samples:%s", t->first, t->second, line.c_str());
+#if X86_PROFILE
+                // per function, in tenths of a percent; "h" = inside an HLE function it called, "k" = a kernel export
+                std::vector<std::pair<uint32_t, uint32_t> > ftop;
+                for (std::map<uint64_t, uint32_t>::iterator h = fns.begin(); h != fns.end(); ++h)
+                    if (uint32_t(h->first >> 32) == t->first) ftop.push_back(std::make_pair(h->second, uint32_t(h->first)));
+                std::sort(ftop.rbegin(), ftop.rend());
+                std::string fl;
+                for (size_t k = 0; k < ftop.size() && k < 80; k++) {
+                    const uint32_t v = ftop[k].second, a = v & 0x3FFFFFFFu;
+                    char b[40];
+                    _snprintf(b, sizeof(b), " %08X%s:%u.%u", a, v & 0x80000000u ? "h" : v & 0x40000000u ? "k" : "",
+                              ftop[k].first * 1000 / t->second / 10, ftop[k].first * 1000 / t->second % 10);
+                    fl += b;
+                }
+                LOGI("prof2: thread %X, %u samples, %% per function:%s", t->first, t->second, fl.c_str());
+#endif
             }
         }
         hits.clear();
         totals.clear();
+#if X86_PROFILE
+        fns.clear();
+#endif
         next_log = now + 10000000000ll;
+    }
+#if X86_PROFILE
+    std::map<uint64_t, uint32_t> fns;  // thread id << 32 | ctx.prof_fn
+#endif
+};
+
+// v42: x360/tools/rdata_const.py made the float constants the game reads from .rdata host constants. .rdata is not
+// writable in the XBE, so nothing should ever change it; this compares the folded range with the file every 10 s,
+// logs that it is intact once a minute, and logs the first change (once) if one ever shows up.
+struct RdataCheck {
+    const uint8_t* file;
+    uint32_t lo, hi;
+    bool told;
+    int64_t next, next_ok;
+    RdataCheck() : file(NULL), lo(0), hi(0), told(false), next(0), next_ok(0) {}
+
+    void Init() {
+        const xbe::Image* img = kernel::g_image;
+        if (!X86_RDATA_FOLD_CONSTS || !img) return;
+        for (size_t i = 0; i < img->sections.size(); i++) {
+            const xbe::Section& s = img->sections[i];
+            const uint32_t end = s.va + (s.rsize < s.vsize ? s.rsize : s.vsize);
+            if (X86_RDATA_FOLD_LO >= s.va && X86_RDATA_FOLD_HI <= end && s.raw + (end - s.va) <= img->file.size()) {
+                file = &img->file[s.raw + (X86_RDATA_FOLD_LO - s.va)];
+                lo = X86_RDATA_FOLD_LO;
+                hi = X86_RDATA_FOLD_HI;
+            }
+        }
+        LOGI("rdata: %u reads of %u guest float constants are host constants (%08X..%08X)%s", X86_RDATA_FOLD_READS,
+             X86_RDATA_FOLD_CONSTS, X86_RDATA_FOLD_LO, X86_RDATA_FOLD_HI, file ? "" : ", range NOT found in the file");
+    }
+
+    void Check(int64_t now) {
+        if (!file || told || now < next) return;
+        next = now + 10000000000ll;
+        const uint8_t* g = kernel::HostAddr(lo);
+        if (memcmp(g, file, hi - lo) == 0) {
+            if (now >= next_ok) {
+                LOGI("rdata: the folded constants are intact");
+                next_ok = now + 60000000000ll;
+            }
+            return;
+        }
+        uint32_t k = 0;
+        while (k < hi - lo && g[k] == file[k]) k++;
+        LOGE("rdata: guest byte %08X is %02X, the file has %02X: a folded constant may be stale (x360/tools/rdata_const.py)",
+             lo + k, g[k], file[k]);
+        told = true;
     }
 };
 
@@ -97,6 +177,7 @@ struct Sampler {
 void __cdecl main() {
     logx::Init("game:\\bre360.log");
     LOGR("Bloody Roar Extreme for Xbox 360, built " __DATE__ " " __TIME__);
+    LOGI("code: v44, generated code passes: " X86_CODE_PASSES);
     MEMORYSTATUS ms;
     GlobalMemoryStatus(&ms);
     LOGI("memory: %u MB free of %u MB", unsigned(ms.dwAvailPhys >> 20), unsigned(ms.dwTotalPhys >> 20));
@@ -113,10 +194,21 @@ void __cdecl main() {
 
     int64_t held_since = 0, start = host::NowNs(), next_dump = start + 5000000000ll, next_pad = 0;
     Sampler sampler;
+    RdataCheck rdata;
+    rdata.Init();
+    // v43: the frame capture (left stick pressed in) writes a BMP every 40 draws, about 0.7 s each: the v42 console test
+    // froze for several seconds twice when the stick was pressed by accident. Only with game:\captura.txt now (JSRF-08).
+    bool capture_on = false;
+    if (FILE* f = fopen("game:\\captura.txt", "rb")) {
+        capture_on = true;
+        fclose(f);
+    }
+    LOGI("capture: left stick capture %s", capture_on ? "on (game:\\captura.txt)" : "off (put game:\\captura.txt to turn it on)");
     bool cap_held = false, fs_held = false, gm_held = false;
     for (;;) {
         Sleep(1);
         sampler.Sample(host::NowNs());
+        rdata.Check(host::NowNs());
         if (host::NowNs() < next_pad) continue;
         next_pad = host::NowNs() + 50000000ll;
         // bring-up diagnostics: where each guest thread is, every 5 s for the first two minutes
@@ -134,7 +226,7 @@ void __cdecl main() {
         input::Pad p = input::Poll(0);
         // the left stick pressed in: a frame capture (gpu/xenos.cpp)
         bool cap = (p.buttons & 0x40) != 0;
-        if (cap && !cap_held) gpu::RequestCapture();
+        if (cap && !cap_held && capture_on) gpu::RequestCapture();
         cap_held = cap;
         // the right stick pressed in: the next frame skip mode (game/hooks.cpp)
         bool fs = (p.buttons & 0x80) != 0;

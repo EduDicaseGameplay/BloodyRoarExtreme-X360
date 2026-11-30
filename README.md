@@ -8,7 +8,7 @@ It's not an emulator and it's not backward compatibility. The game's code gets t
 
 ## Where it stands
 
-- Fights run at the correct speed, showing around 20 fps in the default mode.
+- Fights run at the correct speed. In the heaviest fight I tested (Freeway), it now shows around 27-28 fps, up from about 20.
 - The intro and movies play through my own player, with picture and sound in sync.
 - Adjustable gamma, because the picture looks darker on a TV.
 - Floor reflections on the stages work.
@@ -21,7 +21,7 @@ It's not an emulator and it's not backward compatibility. The game's code gets t
 |---|---|
 | Back | Changes gamma (1.45, 1.00, 1.15, 1.30) |
 | Right stick click | Changes the frame skip mode during fights (2 is the default) |
-| Left stick click | Debug capture to the `dump` folder. The screen freezes for about 40 seconds, then comes back |
+| Left stick click | Debug capture to the `dump` folder, only when there's a `captura.txt` file in the game folder. The screen freezes for about 40 seconds, then comes back |
 | Back + Start for 2 seconds | Back to the dashboard |
 
 ## What you need
@@ -57,6 +57,8 @@ powershell -ExecutionPolicy Bypass -File x360\build_xex.ps1
 ```
 
 You'll find it at `x360\build\default.xex`.
+
+`regs_build.py` also runs the speed passes on the translated code (`x360\tools\*_local.py` and `rdata_const.py`). If you change which game functions the runtime replaces, run `x360\tools\hooks_list.ps1` after building the runtime, then `regs_build.py` again.
 
 ## Movies
 

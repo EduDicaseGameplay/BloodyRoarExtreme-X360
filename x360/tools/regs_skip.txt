@@ -4,3 +4,5 @@ __imp__sub_00084E40
 __imp__sub_0007B980
 __imp__sub_000274B0
 __imp__sub_0008B6C0
+__imp__sub_000E8BDF
+__imp__sub_000F3AAD
